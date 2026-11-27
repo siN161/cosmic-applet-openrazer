@@ -16,5 +16,5 @@ sed "s|@BIN@|$BIN|" "res/io.github.siN161.RazerSettings.desktop" \
     > "$APPS/io.github.siN161.RazerSettings.desktop"
 install -Dm0644 res/icon-battery-symbolic.svg "$ICONS/$APPID-symbolic.svg"
 
-echo "Installiert: $BIN"
-echo "Panel-Eintrag: siehe README.md (einmalig)."
+echo "Installiert / Installed: $BIN"
+echo "Panel-Eintrag / Panel entry: siehe README.de.md / see README.md"

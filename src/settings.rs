@@ -9,17 +9,14 @@ use cosmic::prelude::*;
 use cosmic::widget;
 
 use crate::battery::{self, DpiStages};
-use crate::device::{self, Change, DeviceSettings};
+use crate::device::{self, ApplyError, Change, DeviceSettings};
+use crate::i18n::{self, Lang, LangSetting, Texts};
+
+/// Zeilenbeschriftung der Sprachwahl, in beiden Sprachen fest: Wer versehentlich umgestellt
+/// hat, findet sie trotzdem.
+const LANGUAGE_ROW: &str = "Sprache / Language";
 
 pub const APP_ID: &str = "io.github.siN161.RazerSettings";
-const PERMISSION_HINT: &str =
-    "Keine Berechtigung – der Benutzer muss in der Gruppe „plugdev“ sein.";
-const HYPERPOLLING_HINT: &str =
-    "HyperPolling erkannt – Werte über 1000 Hz im Experten-Modus einstellbar.";
-const EXPERT_DISCLAIMER: &str = "Im Experten-Modus stehen alle Abfrageraten zur Wahl, die der Treiber kennt – auch über 1000 Hz (HyperPolling). Nur nutzen, wenn deine Maus diese Raten unterstützt.
-
-• Kann die Maus eine Rate nicht, läuft sie danach mit einer anderen (meist 500 Hz) – das Fenster zeigt das an.
-• Hohe Raten (2000–8000 Hz) leeren den Akku kabellos deutlich schneller und erhöhen die CPU-Last.";
 
 /// Die Abfrageraten der Auswahl: normal die drei üblichen, im Experten-Modus alle bekannten.
 fn poll_rates(expert: bool) -> &'static [u16] {
@@ -65,17 +62,25 @@ pub struct SettingsApp {
     loaded: bool,
     /// Eingabetexte der DPI-Stufen (bzw. ein Feld für `dpi` ohne Stufen).
     inputs: Vec<String>,
-    error: Option<String>,
+    error: Option<ApplyError>,
     /// Experten-Modus freigeschaltet (nur für diese Sitzung).
     expert: bool,
     /// Hinweis-Dialog zum Experten-Modus ist offen.
     expert_dialog: bool,
+    /// Sprache des Fensters, aufgelöst aus `lang_setting`.
+    lang: Lang,
+    lang_setting: LangSetting,
+    /// Datei der Sprachwahl (`i18n::setting_path`; in Tests ein Temp-Verzeichnis).
+    /// `None`, wenn es kein Konfigurationsverzeichnis gibt.
+    config: Option<PathBuf>,
+    /// Systemtext, falls das Speichern der Sprachwahl scheiterte.
+    save_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     Loaded(Option<(PathBuf, DeviceSettings)>),
-    Applied(DeviceSettings, Option<String>),
+    Applied(DeviceSettings, Option<ApplyError>),
     Retry,
     SetActive(usize),
     Input(usize, String),
@@ -91,6 +96,8 @@ pub enum Message {
     ExpertLeave,
     IdleMinutes(u16),
     ThresholdPercent(u8),
+    /// Sprachwahl; wird sofort gespeichert.
+    Language(LangSetting),
 }
 
 impl Message {
@@ -130,6 +137,10 @@ fn load() -> Task<cosmic::Action<Message>> {
 }
 
 impl SettingsApp {
+    fn t(&self) -> &'static Texts {
+        i18n::texts(self.lang)
+    }
+
     fn settings(&self) -> Option<&DeviceSettings> {
         self.device.as_ref().map(|(_, s)| s)
     }
@@ -218,24 +229,28 @@ impl SettingsApp {
         cosmic::task::future(async move {
             match blocking(move || device::apply(&dev, &change)).await {
                 Ok((s, err)) => Message::Applied(s, err),
-                Err(e) => Message::Applied(old, Some(format!("Interner Fehler: {e}"))),
+                Err(e) => Message::Applied(old, Some(ApplyError::Internal(e.to_string()))),
             }
         })
     }
 
     fn header(&self, s: &DeviceSettings) -> Element<'_, Message> {
+        let t = self.t();
         let mut row = widget::Row::new()
             .push(widget::text::title3(
-                s.name.clone().unwrap_or_else(|| "Razer-Maus".to_string()),
+                s.name
+                    .clone()
+                    .unwrap_or_else(|| t.mouse_fallback.to_string()),
             ))
             .push(widget::space::horizontal());
         if let Some(p) = s.battery_percent {
-            row = row.push(widget::text::body(format!("Akku {p} %")));
+            row = row.push(widget::text::body(t.battery(p)));
         }
         row.align_y(cosmic::iced::Alignment::Center).into()
     }
 
     fn dpi_section(&self, s: &DeviceSettings) -> Option<Element<'_, Message>> {
+        let t = self.t();
         let input = |i: usize| {
             let text = self.inputs.get(i).cloned().unwrap_or_default();
             let valid = device::parse_dpi_input(&text).is_some();
@@ -254,11 +269,11 @@ impl SettingsApp {
         };
 
         if let Some(st) = &s.stages {
-            let mut section = widget::settings::section().title("DPI-Stufen");
+            let mut section = widget::settings::section().title(t.section_stages);
             for i in 0..st.stages.len() {
                 let mut row = widget::Row::new()
                     .push(widget::radio(
-                        widget::text::body(format!("Stufe {}", i + 1)),
+                        widget::text::body(t.stage(i + 1)),
                         i,
                         Some(usize::from(st.active) - 1),
                         Message::SetActive,
@@ -267,12 +282,12 @@ impl SettingsApp {
                     .push(input(i))
                     .spacing(12)
                     .align_y(cosmic::iced::Alignment::Center);
-                let remove = widget::button::text("Entfernen")
+                let remove = widget::button::text(t.remove)
                     .on_press_maybe((st.stages.len() > 1).then_some(Message::RemoveStage(i)));
                 row = row.push(remove);
                 section = section.add(widget::settings::item_row(vec![row.into()]));
             }
-            let add = widget::button::text("+ Stufe hinzufügen").on_press_maybe(
+            let add = widget::button::text(t.add_stage).on_press_maybe(
                 (st.stages.len() < device::MAX_STAGES).then_some(Message::AddStage),
             );
             section = section.add(widget::settings::item_row(vec![add.into()]));
@@ -281,14 +296,15 @@ impl SettingsApp {
 
         s.dpi.map(|_| {
             widget::settings::section()
-                .title("DPI")
-                .add(widget::settings::item("DPI", input(0)))
+                .title(t.dpi)
+                .add(widget::settings::item(t.dpi, input(0)))
                 .into()
         })
     }
 
     fn performance_section(&self, s: &DeviceSettings) -> Option<Element<'_, Message>> {
-        let mut section = widget::settings::section().title("Leistung");
+        let t = self.t();
+        let mut section = widget::settings::section().title(t.section_performance);
         let mut any = false;
 
         if let Some(rate) = s.poll_rate {
@@ -297,17 +313,17 @@ impl SettingsApp {
             let rates = poll_rates(self.expert);
             let selected = rates.iter().position(|&r| r == rate);
             let (toggle, press) = if self.expert {
-                ("Experten-Modus beenden", Message::ExpertLeave)
+                (t.expert_leave, Message::ExpertLeave)
             } else {
-                ("Experten-Modus freischalten", Message::ExpertRequest)
+                (t.expert_unlock, Message::ExpertRequest)
             };
             let mut row: Vec<Element<'_, Message>> = vec![
-                widget::text("Abfragerate").into(),
+                widget::text(t.poll_rate).into(),
                 widget::button::text(toggle).on_press(press).into(),
                 widget::space::horizontal().into(),
             ];
             if selected.is_none() {
-                row.push(widget::text::caption(format!("aktuell {rate} Hz")).into());
+                row.push(widget::text::caption(t.current_rate(rate)).into());
             }
             row.push(
                 widget::dropdown(poll_labels(self.expert), selected, move |i| {
@@ -318,7 +334,7 @@ impl SettingsApp {
             section = section.add(widget::settings::item_row(row));
             if !self.expert && s.hyperpolling() {
                 section = section.add(widget::settings::item_row(vec![
-                    widget::text::caption(HYPERPOLLING_HINT).into(),
+                    widget::text::caption(t.hyperpolling_hint).into(),
                 ]));
             }
         }
@@ -326,9 +342,9 @@ impl SettingsApp {
             any = true;
             let minutes = device::secs_to_minutes(secs);
             section = section.add(widget::settings::item(
-                "Schlaf-Timer",
+                t.sleep_timer,
                 widget::spin_button(
-                    format!("{minutes} min"),
+                    t.minutes(minutes),
                     minutes,
                     1,
                     device::IDLE_MIN_MINUTES,
@@ -341,9 +357,9 @@ impl SettingsApp {
             any = true;
             let percent = battery::raw_to_percent(raw);
             section = section.add(widget::settings::item(
-                "Akku-Warnung ab",
+                t.low_battery,
                 widget::spin_button(
-                    format!("{percent} %"),
+                    t.percent(percent),
                     percent,
                     1,
                     device::THRESHOLD_MIN_PERCENT,
@@ -353,6 +369,23 @@ impl SettingsApp {
             ));
         }
         any.then(|| section.into())
+    }
+
+    /// Sprachwahl; Einträge in der aktuellen Sprache, Reihenfolge wie `LangSetting::ALL`.
+    fn language_section(&self) -> Element<'_, Message> {
+        let t = self.t();
+        let selected = LangSetting::ALL
+            .iter()
+            .position(|&s| s == self.lang_setting);
+        widget::settings::section()
+            .title(t.section_language)
+            .add(widget::settings::item(
+                LANGUAGE_ROW,
+                widget::dropdown(vec![t.lang_auto, t.lang_de, t.lang_en], selected, |i| {
+                    Message::Language(LangSetting::ALL[i])
+                }),
+            ))
+            .into()
     }
 }
 
@@ -371,9 +404,14 @@ impl cosmic::Application for SettingsApp {
     }
 
     fn init(core: cosmic::Core, _flags: ()) -> (Self, Task<cosmic::Action<Message>>) {
+        let config = i18n::setting_path();
+        let lang_setting = i18n::load_setting(config.as_deref());
         let mut app = SettingsApp {
             core,
             busy: true,
+            lang: i18n::resolve(lang_setting),
+            lang_setting,
+            config,
             ..Default::default()
         };
         app.set_header_title("Razer Settings".to_string());
@@ -385,25 +423,30 @@ impl cosmic::Application for SettingsApp {
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {
+        let t = self.t();
         self.expert_dialog.then(|| {
             widget::dialog()
-                .title("Experten-Modus freischalten?")
-                .body(EXPERT_DISCLAIMER)
+                .title(t.dialog_title)
+                .body(t.dialog_body)
                 .primary_action(
-                    widget::button::destructive("Freischalten").on_press(Message::ExpertConfirm),
+                    widget::button::destructive(t.dialog_confirm).on_press(Message::ExpertConfirm),
                 )
                 .secondary_action(
-                    widget::button::standard("Abbrechen").on_press(Message::ExpertCancel),
+                    widget::button::standard(t.dialog_cancel).on_press(Message::ExpertCancel),
                 )
                 .into()
         })
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let t = self.t();
         let mut col = widget::Column::new().spacing(24).padding(24);
 
+        if let Some(e) = &self.save_error {
+            col = col.push(widget::warning(t.save_failed(e)));
+        }
         if let Some(e) = &self.error {
-            col = col.push(widget::warning(e.clone()));
+            col = col.push(widget::warning(t.apply_error(e)));
         }
 
         match self.settings() {
@@ -417,19 +460,20 @@ impl cosmic::Application for SettingsApp {
                 }
             }
             _ if !self.loaded => {
-                col = col.push(widget::text::body("Lese Maus …"));
+                col = col.push(widget::text::body(t.loading));
             }
             _ => {
-                col = col.push(widget::text::title3("Maus nicht erreichbar"));
+                col = col.push(widget::text::title3(t.unreachable));
                 if self.settings().is_some_and(|s| s.permission_denied) {
-                    col = col.push(widget::text::body(PERMISSION_HINT));
+                    col = col.push(widget::text::body(t.no_permission));
                 }
                 col = col.push(
-                    widget::button::standard("Erneut versuchen")
+                    widget::button::standard(t.retry)
                         .on_press_maybe((!self.busy).then_some(Message::Retry)),
                 );
             }
         }
+        col = col.push(self.language_section());
 
         widget::scrollable(col).into()
     }
@@ -506,6 +550,14 @@ impl cosmic::Application for SettingsApp {
             Message::ExpertLeave => self.expert = false,
             Message::IdleMinutes(m) => return self.apply(Change::IdleMinutes(m)),
             Message::ThresholdPercent(p) => return self.apply(Change::ThresholdPercent(p)),
+            Message::Language(setting) => {
+                // Fenster wechselt sofort, auch wenn das Speichern scheitert.
+                self.lang_setting = setting;
+                self.lang = i18n::resolve(setting);
+                self.save_error = i18n::save_setting(self.config.as_deref(), setting)
+                    .err()
+                    .map(|e| e.to_string());
+            }
         }
         Task::none()
     }
@@ -515,6 +567,7 @@ impl cosmic::Application for SettingsApp {
 mod tests {
     use super::*;
     use cosmic::Application;
+    use std::fs;
 
     /// Fenster mit gelesener Maus (aktiv 2, Stufen 700/900/1600); kein GUI, kein Schreiben:
     /// Der Pfad zeigt nirgendwohin, die Tasks werden nie ausgeführt.
@@ -654,6 +707,40 @@ mod tests {
         assert_eq!(poll_labels(false), ["125 Hz", "500 Hz", "1000 Hz"]);
         assert_eq!(poll_labels(true).len(), 7);
         assert_eq!(poll_labels(true)[5], "4000 Hz");
+    }
+
+    #[test]
+    fn language_switch_saves_and_switches_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = app();
+        app.config = Some(tmp.path().join("razer-battery-applet/language"));
+        app.busy = true; // Sprachwahl wartet nicht auf die Maus
+        let _ = app.update(Message::Language(LangSetting::De));
+        assert_eq!(app.lang, Lang::De);
+        assert_eq!(app.lang_setting, LangSetting::De);
+        assert_eq!(i18n::load_setting(app.config.as_deref()), LangSetting::De);
+        assert!(app.pending.is_empty());
+        let _ = app.update(Message::Language(LangSetting::En));
+        assert_eq!(app.lang, Lang::En);
+        assert_eq!(i18n::load_setting(app.config.as_deref()), LangSetting::En);
+        let _ = app.update(Message::Language(LangSetting::Auto));
+        assert_eq!(i18n::load_setting(app.config.as_deref()), LangSetting::Auto);
+        assert_eq!(app.save_error, None);
+    }
+
+    #[test]
+    fn language_save_error_is_kept_for_display() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("blocked"), "").unwrap();
+        let mut app = app();
+        app.config = Some(tmp.path().join("blocked/language"));
+        let _ = app.update(Message::Language(LangSetting::De));
+        // Fenster wechselt trotzdem; der Hinweis erscheint oben.
+        assert_eq!(app.lang, Lang::De);
+        assert!(app.save_error.is_some());
+        app.config = Some(tmp.path().join("ok/language"));
+        let _ = app.update(Message::Language(LangSetting::De));
+        assert_eq!(app.save_error, None);
     }
 
     #[test]

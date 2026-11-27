@@ -1,50 +1,62 @@
-# Maus-Akku-Applet für COSMIC
+**English** | [Deutsch](README.de.md)
 
-Zeigt Akkustand und DPI einer Razer-Maus (OpenRazer-Treiber) im COSMIC-Panel an
-und bringt ein schlichtes Einstellungsfenster für DPI-Stufen, Abfragerate,
-Schlaf-Timer und Akku-Warnschwelle mit.
+# Mouse battery applet for COSMIC
 
-> **Inoffiziell:** Dieses Projekt steht in keiner Verbindung zu Razer Inc. und wird
-> von Razer weder unterstützt noch geprüft. „Razer“ ist eine Marke der Razer Inc.
-> Die Maus wird ausschließlich über den freien
-> [OpenRazer](https://openrazer.github.io/)-Kerneltreiber angesprochen.
+Shows the battery level and DPI of a Razer mouse (OpenRazer driver) in the COSMIC
+panel and comes with a simple settings window for DPI stages, polling rate,
+sleep timer and low battery warning.
 
-Voraussetzung: Rust/cargo, OpenRazer-Kerneltreiber (`razermouse`) geladen, Benutzer in der Gruppe `plugdev`.
+> **Unofficial:** This project is not affiliated with Razer Inc. and is neither
+> supported nor reviewed by Razer. “Razer” is a trademark of Razer Inc.
+> The mouse is accessed exclusively through the free
+> [OpenRazer](https://openrazer.github.io/) kernel driver.
 
-## Installieren
+Requirements: Rust/cargo, the OpenRazer kernel driver (`razermouse`) loaded, the user in the `plugdev` group.
+
+## Install
 
 ```bash
 ./install.sh
 ```
 
-Einmalig ins Panel eintragen — in
+Add it to the panel once — in
 `~/.config/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_center`
-hinter dem Wetter-Applet die Zeile `"io.github.siN161.CosmicAppletRazerBattery",`
-ergänzen (oder über Einstellungen → Desktop → Panel → Applets hinzufügen).
+add the line `"io.github.siN161.CosmicAppletRazerBattery",` after the weather
+applet (or via Settings → Desktop → Panel → Add applets).
 
-## Einstellungen
+## Settings
 
-Im Popup des Applets „Einstellungen“ oder im Starter „Razer Settings“
-(`cosmic-applet-razer-battery --settings`): DPI-Stufen, Abfragerate
-(125/500/1000 Hz), Schlaf-Timer und Akku-Warnschwelle. Änderungen wirken sofort.
+From “Settings” in the applet popup or from the launcher entry “Razer Settings”
+(`cosmic-applet-razer-battery --settings`): DPI stages, polling rate
+(125/500/1000 Hz), sleep timer and low battery warning. Changes take effect
+immediately.
 
-Getestet mit der Razer DeathAdder V3 HyperSpeed. Andere OpenRazer-Mäuse sollten
-funktionieren (es wird nur angezeigt, was der Treiber anbietet), sind aber ungetestet.
-Abfrageraten über 1000 Hz (HyperPolling) lassen sich im Experten-Modus aus allen
-vom Treiber bekannten Raten (125–8000 Hz) auswählen (nach einem Hinweis-Dialog).
+Tested with the Razer DeathAdder V3 HyperSpeed. Other OpenRazer mice should work
+(only what the driver offers is shown), but are untested.
+Polling rates above 1000 Hz (HyperPolling) can be selected in expert mode from all
+rates known to the driver (125–8000 Hz), after a notice dialog.
 
-## Diagnose
+## Language
+
+The applet and the window are available in English and German. By default they
+follow the system: the first of `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG` that is
+set decides (German if it is German, otherwise English). In the window, under
+“Language”, you can choose Automatic (system), Deutsch or English instead. The choice
+is stored in `$XDG_CONFIG_HOME/razer-battery-applet/language` (usually `~/.config/…`)
+and also applies to the panel applet (at the latest the next time its popup is opened).
+
+## Diagnostics
 
 ```bash
 cosmic-applet-razer-battery --check
 ```
 
-## Entfernen
+## Uninstall
 
 ```bash
 ./uninstall.sh
 ```
 
-## Lizenz
+## License
 
-MIT – siehe [LICENSE](LICENSE).
+MIT – see [LICENSE](LICENSE).

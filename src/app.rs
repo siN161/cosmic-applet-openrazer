@@ -11,6 +11,7 @@ use cosmic::widget;
 
 use crate::battery::{self, MouseInfo};
 use crate::format;
+use crate::i18n::{self, Lang};
 
 const ICON: &[u8] = include_bytes!("../res/icon-battery-symbolic.svg");
 const REFRESH: Duration = Duration::from_secs(60);
@@ -24,6 +25,8 @@ pub struct Applet {
     updated: String,
     /// Ein Lesevorgang läuft gerade (höchstens einer gleichzeitig).
     reading: bool,
+    /// Sprache, bei jedem Lesen neu ermittelt (Wahl im Fenster oder Systemsprache).
+    lang: Lang,
 }
 
 #[derive(Debug, Clone)]
@@ -31,23 +34,29 @@ pub enum Message {
     TogglePopup,
     PopupClosed(Id),
     Tick,
-    Read(Option<MouseInfo>),
+    Read(Option<MouseInfo>, Lang),
     OpenSettings,
 }
 
 impl Applet {
-    /// Liest die Maus im Hintergrund (jede Datei ist eine USB-Abfrage, ~0,15 s gesamt).
+    /// Liest die Maus im Hintergrund (jede Datei ist eine USB-Abfrage, ~0,15 s gesamt),
+    /// dazu die Sprache: Eine Änderung im Fenster wirkt so spätestens beim nächsten Lesen.
     fn refresh(&mut self) -> Task<cosmic::Action<Message>> {
         if self.reading {
             return Task::none();
         }
         self.reading = true;
-        cosmic::task::future(async {
-            let mouse =
-                tokio::task::spawn_blocking(|| battery::read_mouse(Path::new(battery::DRIVER_DIR)))
-                    .await
-                    .unwrap_or(None);
-            Message::Read(mouse)
+        let lang = self.lang;
+        cosmic::task::future(async move {
+            let (mouse, lang) = tokio::task::spawn_blocking(|| {
+                (
+                    battery::read_mouse(Path::new(battery::DRIVER_DIR)),
+                    i18n::current(),
+                )
+            })
+            .await
+            .unwrap_or((None, lang));
+            Message::Read(mouse, lang)
         })
     }
 }
@@ -149,24 +158,22 @@ impl cosmic::Application for Applet {
     }
 
     fn view_window(&self, _id: Id) -> Element<'_, Message> {
+        let t = i18n::texts(self.lang);
         let m = self.mouse.as_ref();
         let mut col = widget::Column::new()
-            .push(widget::text::title4(format::title(m)))
+            .push(widget::text::title4(format::title(t, m)))
             .spacing(4)
             .padding(12);
         if let Some(m) = m {
-            col = col.push(widget::text::body(format::status_line(m)));
-            if let Some(line) = format::dpi_line(m) {
+            col = col.push(widget::text::body(format::status_line(t, m)));
+            if let Some(line) = format::dpi_line(t, m) {
                 col = col.push(widget::text::body(line));
             }
         }
         if !self.updated.is_empty() {
-            col = col.push(widget::text::caption(format!(
-                "aktualisiert {}",
-                self.updated
-            )));
+            col = col.push(widget::text::caption(t.updated(&self.updated)));
         }
-        let settings = cosmic::applet::menu_button(widget::text::body("Einstellungen"))
+        let settings = cosmic::applet::menu_button(widget::text::body(t.open_settings))
             .on_press(Message::OpenSettings);
         let content = widget::Column::new()
             .push(col)
@@ -185,9 +192,10 @@ impl cosmic::Application for Applet {
     fn update(&mut self, message: Message) -> Task<cosmic::Action<Message>> {
         match message {
             Message::Tick => return self.refresh(),
-            Message::Read(mouse) => {
+            Message::Read(mouse, lang) => {
                 self.reading = false;
                 self.mouse = mouse;
+                self.lang = lang;
                 self.updated = chrono::Local::now().format("%H:%M").to_string();
             }
             Message::OpenSettings => {
@@ -233,6 +241,17 @@ impl cosmic::Application for Applet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cosmic::Application;
+
+    #[test]
+    fn read_carries_language() {
+        let mut app = Applet::default();
+        let _ = app.update(Message::Read(None, Lang::De));
+        assert_eq!(app.lang, Lang::De);
+        assert!(!app.reading);
+        let _ = app.update(Message::Read(None, Lang::En));
+        assert_eq!(app.lang, Lang::En);
+    }
 
     #[test]
     fn deleted_suffix_is_removed() {

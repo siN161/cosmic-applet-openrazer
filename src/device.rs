@@ -26,8 +26,30 @@ pub const THRESHOLD_MAX_PERCENT: u8 = 25;
 const THRESHOLD_RAW_MIN: u8 = 12;
 const THRESHOLD_RAW_MAX: u8 = 63;
 
-pub const MSG_UNREACHABLE: &str = "Maus nicht erreichbar – Änderung nicht übernommen";
-pub const MSG_NOT_TAKEN: &str = "Die Maus hat die Änderung nicht übernommen.";
+/// Warum eine Änderung nicht übernommen wurde. Die Texte dazu erzeugt die Oberfläche
+/// (`i18n::Texts`) in der gewählten Sprache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyError {
+    /// Nach dem Schreiben antwortet die Maus nicht (schläft, ausgeschaltet).
+    Unreachable,
+    /// Maus antwortet, hat den Wert aber nicht übernommen.
+    NotTaken,
+    /// Maus hat die Abfragerate nicht übernommen und läuft mit `actual` Hz.
+    PollRateNotTaken { requested: u16, actual: u16 },
+    /// Nicht geschrieben oder Schreiben gescheitert.
+    Rejected(RejectReason),
+    /// Fehler im Hintergrund-Thread (Panik), technischer Text.
+    Internal(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RejectReason {
+    /// Systemfehler beim Schreiben, z.B. „Permission denied (os error 13)“.
+    Io(String),
+    StagesUnreadable,
+    /// Ungültiger Index, 5 volle Stufen, letzte Stufe oder Ergebnis nicht schreibbar.
+    StageOpImpossible,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceSettings {
@@ -96,11 +118,6 @@ pub fn read_settings(dev: &Path) -> DeviceSettings {
         low_threshold_raw: battery::read_nonzero(&dev.join("charge_low_threshold")),
         hyperpolling_dongle: dev.join("hyperpolling_wireless_dongle_pair").exists(),
     }
-}
-
-/// Meldung, wenn die Maus eine Abfragerate nicht übernommen hat.
-pub fn poll_rate_mismatch(requested: u16, actual: u16) -> String {
-    format!("Die Maus hat {requested} Hz nicht übernommen – sie läuft jetzt mit {actual} Hz.")
 }
 
 /// Eingabetext für einen DPI-Wert prüfen (100–26000).
@@ -193,8 +210,8 @@ pub fn remove_stage(s: &DpiStages, index: usize) -> Option<DpiStages> {
     Some(out)
 }
 
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    fs::write(path, bytes).map_err(|e| e.to_string())
+fn write_file(path: &Path, bytes: &[u8]) -> Result<(), RejectReason> {
+    fs::write(path, bytes).map_err(|e| RejectReason::Io(e.to_string()))
 }
 
 /// Der Zielwert einer Änderung, wie er nach dem Schreiben zurückgelesen werden muss.
@@ -207,11 +224,11 @@ enum Target {
 }
 
 impl Target {
-    fn write(&self, dev: &Path) -> Result<(), String> {
+    fn write(&self, dev: &Path) -> Result<(), RejectReason> {
         match self {
-            Target::Stages(s) => {
-                encode_dpi_stages(s).and_then(|b| write_file(&dev.join("dpi_stages"), &b))
-            }
+            Target::Stages(s) => encode_dpi_stages(s)
+                .map_err(|_| RejectReason::StageOpImpossible)
+                .and_then(|b| write_file(&dev.join("dpi_stages"), &b)),
             Target::Dpi(d) => write_file(&dev.join("dpi"), &encode_dpi(*d)),
             Target::PollRate(r) => write_file(&dev.join("poll_rate"), r.to_string().as_bytes()),
             Target::IdleSecs(s) => {
@@ -252,7 +269,7 @@ fn apply_stage_op(s: &DpiStages, change: &Change) -> Option<DpiStages> {
 /// Zielwert einer Änderung. Stufen-Operationen werden auf die frisch gelesenen Stufen
 /// angewendet; `Ok(None)`, wenn sich dadurch nichts ändert (dann nicht schreiben – kein
 /// unnötiger Schreibzugriff in den Speicher der Maus).
-fn target(dev: &Path, change: &Change) -> Result<Option<Target>, String> {
+fn target(dev: &Path, change: &Change) -> Result<Option<Target>, RejectReason> {
     let target = match *change {
         Change::Dpi(v) => Target::Dpi(Dpi { x: v, y: v }),
         Change::PollRate(r) => Target::PollRate(r),
@@ -263,9 +280,10 @@ fn target(dev: &Path, change: &Change) -> Result<Option<Target>, String> {
         | Change::AddStage
         | Change::RemoveStage(_) => {
             let current = battery::read_stages(&dev.join("dpi_stages"))
-                .ok_or_else(|| "DPI-Stufen nicht lesbar".to_string())?;
+                .ok_or(RejectReason::StagesUnreadable)?;
             let new = apply_stage_op(&current, change)
-                .ok_or_else(|| "Stufen-Änderung nicht möglich".to_string())?;
+                .filter(|s| encode_dpi_stages(s).is_ok())
+                .ok_or(RejectReason::StageOpImpossible)?;
             if new == current {
                 return Ok(None);
             }
@@ -275,26 +293,34 @@ fn target(dev: &Path, change: &Change) -> Result<Option<Target>, String> {
     Ok(Some(target))
 }
 
+/// Nach dem Schreiben: Hat die Maus den Zielwert übernommen?
+fn verify(change: &Change, target: &Target, fresh: &DeviceSettings) -> Option<ApplyError> {
+    match (change, fresh.poll_rate) {
+        _ if target.matches(fresh) => None,
+        _ if !fresh.is_reachable() => Some(ApplyError::Unreachable),
+        // Maus antwortet, hat die Rate aber nicht übernommen (Treiber fällt auf 500 Hz zurück).
+        (Change::PollRate(r), Some(actual)) => Some(ApplyError::PollRateNotTaken {
+            requested: *r,
+            actual,
+        }),
+        _ => Some(ApplyError::NotTaken),
+    }
+}
+
 /// Änderung schreiben, danach neu lesen und vergleichen. Liefert die frisch
-/// gelesenen Einstellungen und ggf. eine Fehlermeldung für das Fenster.
-pub fn apply(dev: &Path, change: &Change) -> (DeviceSettings, Option<String>) {
+/// gelesenen Einstellungen und ggf. den Grund, warum sie nicht übernommen wurde.
+pub fn apply(dev: &Path, change: &Change) -> (DeviceSettings, Option<ApplyError>) {
     let target = match target(dev, change) {
         Ok(Some(t)) => t,
         Ok(None) => return (read_settings(dev), None),
-        Err(e) => return (read_settings(dev), Some(format!("Änderung abgelehnt: {e}"))),
+        Err(e) => return (read_settings(dev), Some(ApplyError::Rejected(e))),
     };
     let written = target.write(dev);
     let fresh = read_settings(dev);
     if let Err(e) = written {
-        return (fresh, Some(format!("Änderung abgelehnt: {e}")));
+        return (fresh, Some(ApplyError::Rejected(e)));
     }
-    let error = match (change, fresh.poll_rate) {
-        _ if target.matches(&fresh) => None,
-        _ if !fresh.is_reachable() => Some(MSG_UNREACHABLE.to_string()),
-        // Maus antwortet, hat die Rate aber nicht übernommen (Treiber fällt auf 500 Hz zurück).
-        (Change::PollRate(r), Some(actual)) => Some(poll_rate_mismatch(*r, actual)),
-        _ => Some(MSG_NOT_TAKEN.to_string()),
-    };
+    let error = verify(change, &target, &fresh);
     (fresh, error)
 }
 
@@ -634,11 +660,13 @@ mod tests {
         fake_device(tmp.path(), &[("dpi", b"900:900\n")]);
         let (_, err) = apply(tmp.path(), &Change::AddStage);
         assert_eq!(
-            err.as_deref(),
-            Some("Änderung abgelehnt: DPI-Stufen nicht lesbar")
+            err,
+            Some(ApplyError::Rejected(RejectReason::StagesUnreadable))
         );
         assert!(!tmp.path().join("dpi_stages").exists());
     }
+
+    const IMPOSSIBLE: ApplyError = ApplyError::Rejected(RejectReason::StageOpImpossible);
 
     #[test]
     fn impossible_stage_change_is_rejected() {
@@ -651,27 +679,17 @@ mod tests {
             Change::RemoveStage(3),
         ] {
             let (_, err) = apply(dev, &change);
-            assert_eq!(
-                err.as_deref(),
-                Some("Änderung abgelehnt: Stufen-Änderung nicht möglich"),
-                "{change:?}"
-            );
+            assert_eq!(err, Some(IMPOSSIBLE), "{change:?}");
         }
         fs::write(
             dev.join("dpi_stages"),
             encode_dpi_stages(&stages(1, &[800])).unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            apply(dev, &Change::RemoveStage(0)).1.as_deref(),
-            Some("Änderung abgelehnt: Stufen-Änderung nicht möglich")
-        );
+        assert_eq!(apply(dev, &Change::RemoveStage(0)).1, Some(IMPOSSIBLE));
         let full = stages(1, &[400, 800, 1600, 3200, 6400]);
         fs::write(dev.join("dpi_stages"), encode_dpi_stages(&full).unwrap()).unwrap();
-        assert_eq!(
-            apply(dev, &Change::AddStage).1.as_deref(),
-            Some("Änderung abgelehnt: Stufen-Änderung nicht möglich")
-        );
+        assert_eq!(apply(dev, &Change::AddStage).1, Some(IMPOSSIBLE));
         assert_eq!(
             fs::read(dev.join("dpi_stages")).unwrap(),
             encode_dpi_stages(&full).unwrap()
@@ -679,10 +697,67 @@ mod tests {
     }
 
     #[test]
-    fn poll_rate_mismatch_message() {
+    fn unwritable_result_is_stage_op_impossible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dev = tmp.path();
+        full_device(dev);
+        // Treiber meldet 6 Stufen (mehr als erlaubt): Ergebnis nicht schreibbar.
+        let mut raw = vec![1u8];
+        for _ in 0..6 {
+            raw.extend_from_slice(&[0x03, 0x20, 0x03, 0x20]);
+        }
+        fs::write(dev.join("dpi_stages"), &raw).unwrap();
+        assert_eq!(apply(dev, &Change::SetActive(0)).1, Some(IMPOSSIBLE));
+        assert_eq!(fs::read(dev.join("dpi_stages")).unwrap(), raw);
+    }
+
+    #[test]
+    fn poll_rate_not_taken_reports_actual_rate() {
+        // Treiber setzt unbekannte Raten still auf 500 Hz.
+        let fresh = DeviceSettings {
+            dpi: Some(Dpi { x: 900, y: 900 }),
+            poll_rate: Some(500),
+            ..Default::default()
+        };
         assert_eq!(
-            poll_rate_mismatch(3000, 500),
-            "Die Maus hat 3000 Hz nicht übernommen – sie läuft jetzt mit 500 Hz."
+            verify(&Change::PollRate(3000), &Target::PollRate(3000), &fresh),
+            Some(ApplyError::PollRateNotTaken {
+                requested: 3000,
+                actual: 500
+            })
+        );
+        assert_eq!(
+            verify(&Change::PollRate(500), &Target::PollRate(500), &fresh),
+            None
+        );
+        // Andere Änderung, die nicht übernommen wurde: allgemeine Meldung.
+        assert_eq!(
+            verify(&Change::IdleMinutes(5), &Target::IdleSecs(300), &fresh),
+            Some(ApplyError::NotTaken)
+        );
+        // Maus antwortet nicht mehr: unerreichbar, auch bei der Abfragerate.
+        let gone = DeviceSettings {
+            poll_rate: Some(500),
+            ..Default::default()
+        };
+        assert_eq!(
+            verify(&Change::PollRate(3000), &Target::PollRate(3000), &gone),
+            Some(ApplyError::Unreachable)
+        );
+    }
+
+    #[test]
+    fn invalid_stages_are_rejected_before_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        full_device(tmp.path());
+        let err = Target::Stages(stages(0, &[800])).write(tmp.path());
+        assert!(
+            matches!(err, Err(RejectReason::StageOpImpossible)),
+            "{err:?}"
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("dpi_stages")).unwrap(),
+            REAL_STAGES.to_vec()
         );
     }
 
@@ -706,7 +781,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         full_device(tmp.path());
         let (s, err) = apply(tmp.path(), &Change::Dpi(1200));
-        assert_eq!(err.as_deref(), Some(MSG_UNREACHABLE));
+        assert_eq!(err, Some(ApplyError::Unreachable));
         assert!(!s.is_reachable());
     }
 
@@ -721,8 +796,7 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", &idle).unwrap();
         let (s, err) = apply(tmp.path(), &Change::IdleMinutes(5));
         assert!(s.is_reachable());
-        assert_eq!(err.as_deref(), Some(MSG_NOT_TAKEN));
-        assert_eq!(MSG_NOT_TAKEN, "Die Maus hat die Änderung nicht übernommen.");
+        assert_eq!(err, Some(ApplyError::NotTaken));
     }
 
     #[test]
@@ -733,6 +807,9 @@ mod tests {
         fs::remove_file(tmp.path().join("device_idle_time")).unwrap();
         fs::create_dir(tmp.path().join("device_idle_time")).unwrap();
         let (_, err) = apply(tmp.path(), &Change::IdleMinutes(5));
-        assert!(err.unwrap().starts_with("Änderung abgelehnt: "));
+        assert!(
+            matches!(err, Some(ApplyError::Rejected(RejectReason::Io(ref e))) if !e.is_empty()),
+            "{err:?}"
+        );
     }
 }

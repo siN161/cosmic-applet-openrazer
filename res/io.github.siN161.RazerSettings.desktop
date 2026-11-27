@@ -1,10 +1,12 @@
 [Desktop Entry]
 Name=Razer Settings
-Comment=DPI-Stufen, Abfragerate und Energie der Razer-Maus einstellen
+Comment=Set DPI stages, polling rate and power options of the Razer mouse
+Comment[de]=DPI-Stufen, Abfragerate und Energie der Razer-Maus einstellen
 Type=Application
 Icon=io.github.siN161.CosmicAppletRazerBattery-symbolic
 Exec=@BIN@ --settings
 Terminal=false
 Categories=Settings;HardwareSettings;
-Keywords=Razer;Maus;Mouse;DPI;
+Keywords=Razer;Mouse;DPI;
+Keywords[de]=Razer;Maus;Mouse;DPI;
 StartupWMClass=io.github.siN161.RazerSettings

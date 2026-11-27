@@ -1,6 +1,8 @@
 [Desktop Entry]
-Name=Maus-Akku
-Comment=Akkustand und DPI der Razer-Maus
+Name=Mouse Battery
+Name[de]=Maus-Akku
+Comment=Battery level and DPI of the Razer mouse
+Comment[de]=Akkustand und DPI der Razer-Maus
 Type=Application
 Icon=io.github.siN161.CosmicAppletRazerBattery-symbolic
 Exec=@BIN@

@@ -2,18 +2,20 @@ mod app;
 mod battery;
 mod device;
 mod format;
+mod i18n;
 mod settings;
 
 use std::path::Path;
 
 /// `--check`: gelesene Werte im Terminal ausgeben (Diagnose ohne Panel).
 fn check() {
+    let t = i18n::texts(i18n::current());
     let m = battery::read_mouse(Path::new(battery::DRIVER_DIR));
-    println!("{}", format::title(m.as_ref()));
+    println!("{}", format::title(t, m.as_ref()));
     println!("Panel: {}", format::panel_label(m.as_ref()));
     if let Some(m) = &m {
-        println!("{}", format::status_line(m));
-        if let Some(line) = format::dpi_line(m) {
+        println!("{}", format::status_line(t, m));
+        if let Some(line) = format::dpi_line(t, m) {
             println!("{line}");
         }
     }
