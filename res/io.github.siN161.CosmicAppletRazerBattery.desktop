@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Maus-Akku
+Comment=Akkustand und DPI der Razer-Maus
+Type=Application
+Icon=io.github.siN161.CosmicAppletRazerBattery-symbolic
+Exec=@BIN@
+Terminal=false
+Categories=COSMIC;
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto

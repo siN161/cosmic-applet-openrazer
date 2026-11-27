@@ -1,0 +1,22 @@
+[package]
+name = "cosmic-applet-razer-battery"
+version = "0.1.0"
+edition = "2024"
+description = "COSMIC-Panel-Applet: Akkustand und DPI einer Razer-Maus (OpenRazer)"
+license = "MIT"
+repository = "https://github.com/siN161/cosmic-applet-openrazer"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio = { version = "1", features = ["rt"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic.git"
+default-features = false
+features = ["applet", "tokio", "wayland", "winit"]
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
