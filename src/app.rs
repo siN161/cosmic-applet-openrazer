@@ -12,6 +12,7 @@ use cosmic::widget;
 use crate::battery::{self, MouseInfo};
 use crate::format;
 use crate::i18n::{self, Lang};
+use crate::notify;
 
 const ICON: &[u8] = include_bytes!("../res/icon-battery-symbolic.svg");
 const REFRESH: Duration = Duration::from_secs(60);
@@ -49,10 +50,10 @@ impl Applet {
         let lang = self.lang;
         cosmic::task::future(async move {
             let (mouse, lang) = tokio::task::spawn_blocking(|| {
-                (
-                    battery::read_mouse(Path::new(battery::DRIVER_DIR)),
-                    i18n::current(),
-                )
+                let mouse = battery::read_mouse(Path::new(battery::DRIVER_DIR));
+                let lang = i18n::current();
+                notify::notify_if_low(mouse.as_ref(), i18n::texts(lang));
+                (mouse, lang)
             })
             .await
             .unwrap_or((None, lang));

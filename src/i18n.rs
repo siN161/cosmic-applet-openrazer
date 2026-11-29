@@ -166,6 +166,7 @@ pub struct Texts {
     pub lang_auto: &'static str,
     pub lang_de: &'static str,
     pub lang_en: &'static str,
+    pub app_name: &'static str,
 }
 
 impl Texts {
@@ -265,6 +266,14 @@ impl Texts {
         }
     }
 
+    /// Text der Akku-Benachrichtigung: `Akku bei 19 % – bitte bald laden`.
+    pub fn notify_body(&self, percent: u8) -> String {
+        match self.lang {
+            Lang::De => format!("Akku bei {percent} % – bitte bald laden"),
+            Lang::En => format!("Battery is {percent}% – please charge soon"),
+        }
+    }
+
     pub fn save_failed(&self, error: &str) -> String {
         match self.lang {
             Lang::De => format!("Sprache konnte nicht gespeichert werden: {error}"),
@@ -309,6 +318,7 @@ static DE: Texts = Texts {
     lang_auto: "Automatisch (System)",
     lang_de: "Deutsch",
     lang_en: "English",
+    app_name: "Maus-Akku",
 };
 
 static EN: Texts = Texts {
@@ -347,6 +357,7 @@ static EN: Texts = Texts {
     lang_auto: "Automatic (system)",
     lang_de: "Deutsch",
     lang_en: "English",
+    app_name: "Mouse Battery",
 };
 
 pub fn texts(lang: Lang) -> &'static Texts {
@@ -568,6 +579,15 @@ mod tests {
     }
 
     #[test]
+    fn notify_texts() {
+        let (de, en) = (texts(Lang::De), texts(Lang::En));
+        assert_eq!(de.app_name, "Maus-Akku");
+        assert_eq!(en.app_name, "Mouse Battery");
+        assert_eq!(de.notify_body(19), "Akku bei 19 % – bitte bald laden");
+        assert_eq!(en.notify_body(19), "Battery is 19% – please charge soon");
+    }
+
+    #[test]
     fn apply_error_texts() {
         use crate::device::{ApplyError, RejectReason};
         let (de, en) = (texts(Lang::De), texts(Lang::En));
@@ -654,6 +674,7 @@ mod tests {
             lang_auto,
             lang_de,
             lang_en,
+            app_name,
         } = t;
         let fields = [
             ("mouse_fallback", mouse_fallback),
@@ -687,6 +708,7 @@ mod tests {
             ("lang_auto", lang_auto),
             ("lang_de", lang_de),
             ("lang_en", lang_en),
+            ("app_name", app_name),
         ];
         let mut out: Vec<(&'static str, String)> =
             fields.iter().map(|(k, v)| (*k, v.to_string())).collect();
@@ -703,6 +725,7 @@ mod tests {
             ("err_rejected", t.err_rejected("x")),
             ("err_internal", t.err_internal("x")),
             ("save_failed", t.save_failed("x")),
+            ("notify_body", t.notify_body(19)),
         ]);
         out
     }

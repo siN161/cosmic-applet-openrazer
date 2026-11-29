@@ -36,6 +36,18 @@ Tested with the Razer DeathAdder V3 HyperSpeed. Other OpenRazer mice should work
 Polling rates above 1000 Hz (HyperPolling) can be selected in expert mode from all
 rates known to the driver (125–8000 Hz), after a notice dialog.
 
+## Low-battery notifications
+
+When the battery drops below the mouse's low-battery warning (the same threshold at
+which the number in the panel turns red, set in the settings window), the applet shows
+a desktop notification – and then again only each time the level drops by another
+percent. Charging resets it. The applet checks every minute.
+
+The `openrazer-daemon` has its own battery notifier that repeats every 10 minutes. To
+avoid duplicate notifications, disable it in `~/.config/openrazer/razer.conf`
+(`battery_notifier = False`) and restart it with
+`systemctl --user restart openrazer-daemon`.
+
 ## Language
 
 The applet and the window are available in English and German. By default they

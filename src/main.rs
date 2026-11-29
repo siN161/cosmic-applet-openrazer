@@ -3,6 +3,7 @@ mod battery;
 mod device;
 mod format;
 mod i18n;
+mod notify;
 mod settings;
 
 use std::path::Path;

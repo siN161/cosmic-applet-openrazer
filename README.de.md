@@ -35,6 +35,18 @@ funktionieren (es wird nur angezeigt, was der Treiber anbietet), sind aber unget
 Abfrageraten über 1000 Hz (HyperPolling) lassen sich im Experten-Modus aus allen
 vom Treiber bekannten Raten (125–8000 Hz) auswählen (nach einem Hinweis-Dialog).
 
+## Akku-Benachrichtigung
+
+Fällt der Akku unter die Akku-Warnschwelle der Maus (dieselbe Schwelle, ab der die
+Zahl im Panel rot wird, einstellbar im Fenster), zeigt das Applet eine
+Desktop-Benachrichtigung – danach nur noch, wenn der Stand um ein weiteres Prozent
+sinkt. Laden setzt das zurück. Geprüft wird jede Minute.
+
+Der `openrazer-daemon` hat eine eigene Akku-Meldung, die sich alle 10 Minuten
+wiederholt. Um doppelte Meldungen zu vermeiden, in `~/.config/openrazer/razer.conf`
+`battery_notifier = False` setzen und ihn mit
+`systemctl --user restart openrazer-daemon` neu starten.
+
 ## Sprache
 
 Applet und Fenster gibt es auf Deutsch und Englisch. Standardmäßig folgen sie der
